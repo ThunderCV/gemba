@@ -1,0 +1,5 @@
+__pycache__/
+.gemba/
+.state/
+# private evals live in ~/Desktop/PROJECTS/gemba-work/evals (company content), synced here by gemba-work/run-evals.sh
+plugins/gemba/evals-private/

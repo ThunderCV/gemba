@@ -1,0 +1,13 @@
+#!/bin/sh
+# Run a gemba script with Python >= 3.11 (tomllib). GEMBA_PYTHON, when set, is tried first.
+tried=""
+for c in "${GEMBA_PYTHON:-}" python3.14 python3.13 python3.12 python3.11 python3; do
+  [ -n "$c" ] || continue
+  command -v "$c" >/dev/null 2>&1 || continue
+  tried="$tried $c"
+  if "$c" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
+    exec "$c" "$@"
+  fi
+done
+echo "gemba: needs Python >= 3.11 (tried:${tried:- nothing}). Install one or set GEMBA_PYTHON." >&2
+exit 127

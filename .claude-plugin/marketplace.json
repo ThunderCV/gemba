@@ -1,0 +1,13 @@
+{
+  "name": "gemba",
+  "owner": {
+    "name": "jianan"
+  },
+  "plugins": [
+    {
+      "name": "gemba",
+      "source": "./plugins/gemba",
+      "description": "个人工作插件：先去现场看（盘点线上真实路径、场景矩阵、致命条件、要人决定的问题），交付前逐格核对，把用到的东西学透。"
+    }
+  ]
+}
