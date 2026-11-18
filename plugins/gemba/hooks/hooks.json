@@ -1,5 +1,5 @@
 {
-  "description": "gemba git guard -- paired-branch workflow (work branch from main, twin from dev, PR to main only after the twin PR is merged and UAT confirmed, no direct push to trunks, scope-tagged commit messages). Acts only where the project card has a [git] table. Live-check nudge (SessionStart): one line when a live chain card has not been checked today (weekdays), a link newly broke, or a card is ready to close; silent otherwise.",
+  "description": "gemba git guard -- paired-branch workflow (work branch from main, twin from dev, PR to main only after the twin PR is merged and UAT confirmed, no direct push to trunks, scope-tagged commit messages). Acts only where the project card has a [git] table. Live-check nudge (SessionStart): one line when a live chain card has not been checked today (weekdays), a link newly broke, or a card is ready to close; silent otherwise. Overnight (Stop + PreToolUse + SessionStart): only while a run is armed by gemba:overnight -- keeps the session iterating until the contract's exit condition, denies pushes, publishes, merges, production writes and outward messages; afterwards one line points at the morning report.",
   "hooks": {
     "PreToolUse": [
       {
@@ -11,6 +11,16 @@
             "timeout": 30
           }
         ]
+      },
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/py\" \"${CLAUDE_PLUGIN_ROOT}/scripts/overnight.py\" pre-tool-hook",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "SessionStart": [
@@ -20,6 +30,22 @@
             "type": "command",
             "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/py\" \"${CLAUDE_PLUGIN_ROOT}/scripts/live.py\" session-hook",
             "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/py\" \"${CLAUDE_PLUGIN_ROOT}/scripts/overnight.py\" session-hook",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/py\" \"${CLAUDE_PLUGIN_ROOT}/scripts/overnight.py\" stop-hook",
+            "timeout": 700
           }
         ]
       }

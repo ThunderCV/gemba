@@ -1,6 +1,6 @@
 {
   "name": "gemba",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "description": "Go and see before you build: inventory the live paths, map every scenario to a checked data source, settle kill conditions and human decisions first; verify cell by cell before delivering; learn what you used. Project facts live in a per-project card, never in the skills.",
   "author": {
     "name": "jianan"

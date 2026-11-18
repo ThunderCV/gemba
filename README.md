@@ -4,7 +4,7 @@
 
 个人 Claude Code 插件。动手之前先去"现场"看清线上真实在跑什么，交付之前逐格核对，做完把教训沉淀下来（丰田里叫 *hansei* 反省）。原则：**插件只写流程，项目事实写在项目卡里**。
 
-## gemba 现在有什么（0.12.0）
+## gemba 现在有什么（0.13.0）
 
 按一件活从接到手到上线后的顺序排。Status 一列写的是 eval 结论：Δ = 有 skill 减去没有 skill 的得分，评测用的是真实工作案例的回放。
 
@@ -16,6 +16,8 @@
 | `gemba:check-number` | skill | ready, eval Δ +0.25 | 报数之前：先写判定标准和噪声底线；逐条排除"这个数其实在量别的东西"（泄漏、训练和上线不一致、口径、join 放大、时间、标签成熟、分母、基线、挑切片），每条要有运行证据；问"为什么不是两倍"。结论只有 成立 / 无可测差异 / 存疑 |
 | `gemba:done-check` | skill | ready, no eval | 交付之前：对着场景矩阵逐格核对证据，做横向检查，把漏掉的东西提议写进项目卡 `lessons`；会上线的改动顺带建生效链路卡 |
 | `gemba:live-check` | skill | ready, eval Δ 0 (1.00 / 1.00) | 上线之后：从部署一路核到业务结果，每一环写预期、只读查询和负责人；找出第一处断点和负责人，每天巡检，到结案标准就提示结案。催办、群同步、异常说明只起草不发 |
+| `gemba:overnight` | skill | ready, no eval | 用户不在时按合约自己迭代：可检查的完成标准、冻结的测量命令、基线和噪声、回归门、截止时间；每轮只改一处，测完超过噪声才保留，否则撤回，记一行决策（kept / reverted / decision / ask）；能用数据定的自己定，要人权衡的留成 ask；结束时独立复核，写晨报 |
+| `scripts/overnight.py` | script | ready | `check` / `start` / `log` / `state` / `finish` / `ack`，以及三个 hook：Stop 让会话一直跑到出口条件（完成、截止、最多轮数、连续没进展、blocked，另有 200 次续跑的硬上限）；PreToolUse 拦 push、发布、合并、写生产、对外消息；SessionStart 在结束后提示晨报 |
 | `scripts/live.py` | script | ready | `check` / `preflight` / `run` / `status` / `session-hook`：跑链路卡，找出最上游的断点，追加 `<卡>.log.tsv`，统计连续达标天数，判断能不能结案 |
 | `scripts/facts.py` | script | ready | skill 第 0 步自动调用：找到并校验项目卡，事实过期（超过 30 天）或互相冲突时报 warning |
 | `scripts/py` | script | ready | 用 Python ≥ 3.11 跑脚本（需要 tomllib），系统 `python3` 版本太旧时也能用 |
