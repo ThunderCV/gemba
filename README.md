@@ -4,26 +4,24 @@
 
 个人 Claude Code 插件。动手之前先去"现场"看清线上真实在跑什么，交付之前逐格核对，做完把教训沉淀下来（丰田里叫 *hansei* 反省）。原则：**插件只写流程，项目事实写在项目卡里**。
 
-## gemba 现在有什么（0.11.0）
+## gemba 现在有什么（0.12.0）
 
 按一件活从接到手到上线后的顺序排。Status 一列写的是 eval 结论：Δ = 有 skill 减去没有 skill 的得分，评测用的是真实工作案例的回放。
 
 | Component | Kind | Status | What it does |
 |---|---|---|---|
-| `gemba:plan` | skill | ready | 个人任务板，分今天 / 本周 / 待办 / 等别人 / 观察中 / 已完成，后端在 `user.toml [tasks]` 里配，可以是飞书多维表格或本地 `tasks.md`。上线的活转入「观察中」时必须写结案标准和复查日期 |
 | `gemba:analyze` | skill | ready, eval Δ +0.67 / +0.50 | 动手之前：先盘点线上真实在跑的路径（调用方、关联键、负责人），再列场景矩阵（每格写数据来源，标明查实 / 卡片 / 推测），先查致命条件，列出要人决定的问题，最后画系统地图。产出写进 `work/<项目>/` |
 | `gemba:research` | skill | ready, eval Δ 0 (gate) / +0.20 (breadth) | 先过关卡：原因查清了吗、方向试尽了吗、约束允许吗。过了才把问题抽象一层，不限领域地找新方法，逐条判断适不适合，并交出最便宜的验证办法 |
 | `gemba:review` | skill | ready, no eval | 评审 PR、分支或 diff：先回答能不能合，再讲问题 → 根因 → 方法，盘点线上调用方、评估影响，对比 2–3 个替代方案。自己开的 PR，只把挡合并的问题发到 PR 评论里 |
 | `gemba:check-number` | skill | ready, eval Δ +0.25 | 报数之前：先写判定标准和噪声底线；逐条排除"这个数其实在量别的东西"（泄漏、训练和上线不一致、口径、join 放大、时间、标签成熟、分母、基线、挑切片），每条要有运行证据；问"为什么不是两倍"。结论只有 成立 / 无可测差异 / 存疑 |
 | `gemba:done-check` | skill | ready, no eval | 交付之前：对着场景矩阵逐格核对证据，做横向检查，把漏掉的东西提议写进项目卡 `lessons`；会上线的改动顺带建生效链路卡 |
 | `gemba:live-check` | skill | ready, eval Δ 0 (1.00 / 1.00) | 上线之后：从部署一路核到业务结果，每一环写预期、只读查询和负责人；找出第一处断点和负责人，每天巡检，到结案标准就提示结案。催办、群同步、异常说明只起草不发 |
-| `scripts/live.py` | script | ready | `check` / `preflight` / `run` / `status`：跑链路卡，找出最上游的断点，追加 `<卡>.log.tsv`，统计连续达标天数，判断能不能结案 |
+| `scripts/live.py` | script | ready | `check` / `preflight` / `run` / `status` / `session-hook`：跑链路卡，找出最上游的断点，追加 `<卡>.log.tsv`，统计连续达标天数，判断能不能结案 |
 | `scripts/facts.py` | script | ready | skill 第 0 步自动调用：找到并校验项目卡，事实过期（超过 30 天）或互相冲突时报 warning |
 | `scripts/py` | script | ready | 用 Python ≥ 3.11 跑脚本（需要 tomllib），系统 `python3` 版本太旧时也能用 |
+| live nudge | hook | ready | SessionStart：所有链路卡里，工作日今天还没巡检的、新出现断点的、可以结案的，合成一行提示；没有就不出声 |
 | git guard | hook | ready | PreToolUse 阶段拦截 git / gh 和 MCP 建 PR，按项目卡 `[git]` 执行分支规矩：双胞胎分支、UAT 之前不开到 main 的 PR、不直推 main/dev、commit 带范围标签 |
-| task nudge | hook | ready | SessionStart：有今天的活、逾期的、到期复查的或该催办的，提示一行；没有就不出声 |
-| learning nudge | hook | ready | Stop：做了不少改动却没记学习点时，提醒记 1–3 条；学习会话不提醒 |
-| `gemba:learn` | skill | ready, no eval | 从学习清单挑一条，结合当时的真实代码分层讲；每层先让你预测，再出检查题，最后用你自己的话结案；复习时只考不讲 |
+| `gemba:learn` | skill | ready, no eval | 用户主动说"学习模式"时才用（会话结束时不再提醒记学习点）。从学习清单挑一条，结合当时的真实代码分层讲；每层先让你预测，再出检查题，最后用你自己的话结案；复习时只考不讲 |
 | `gemba:html-report` | skill | ready, no eval | 先判断读者想得到什么（原理 / 影响 / 了解项目 / 数据 / 决策 / 复盘 / 进度），再按对应规范写 HTML 报告 |
 
 **决策原则**：查得到的事实、跑一次实验或查询就能定的事，由 agent 决定，并留下证据。要人权衡取舍的（范围、预算、产品取舍），agent 给出选项、数据和推荐，等你来定。不可撤回或对外的事（push、发布、写生产、发消息），只能由你来做。

@@ -11,6 +11,8 @@ Bounds on the link (min / max) turn the value into a verdict; a link without bou
   live.py run CARD [--only ID,..]   run every link's check, append to <card>.log.tsv, print a JSON report
   live.py status CARD               last verdict per link, first broken link, consecutive all-pass days,
                                     whether the close criterion (close_days) is met
+  live.py session-hook              one line for SessionStart over $GEMBA_HOME/work/*/live/*.toml: cards not yet
+                                    run today (weekdays), a link that newly broke, cards ready to close; silent otherwise
 
 Card (TOML), commands run with the card's directory as cwd:
     [live]
@@ -18,6 +20,7 @@ Card (TOML), commands run with the card's directory as cwd:
     shipped = "2026-11-13"
     close_days = 14                  # all gate+metric links pass this many consecutive days -> closable
     preflight = ["python3 checks/ping.py"]
+    closed = "2026-12-01"            # set when closed; the session hook then ignores the card
     [[links]]
     id = "deploy"                    # unique, short
     name = "服务新版本部署到 prod"
@@ -37,6 +40,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
 import subprocess
 import sys
 import tomllib
@@ -187,7 +191,61 @@ def status(c: dict, log: list[dict]) -> dict:
     }
 
 
+def gemba_home() -> Path:
+    return Path(os.environ.get("GEMBA_HOME") or Path.home() / "Desktop" / "PROJECTS" / "gemba-work")
+
+
+def broken_on(c: dict, log: list[dict], day: str) -> str | None:
+    last = {}
+    for r in log:
+        if r["day"] <= day:
+            last[r["link"]] = r
+    b = first_broken(c.get("links") or [], last)
+    return b["id"] if b else None
+
+
+def session_lines(home: Path, today: dt.date) -> list[str]:
+    due, newly, closable = [], [], []
+    for card in sorted(home.glob("work/*/live/*.toml")):
+        try:
+            c = load(card)
+        except (OSError, tomllib.TOMLDecodeError):
+            continue
+        if problems(c) or c["live"].get("closed"):
+            continue
+        log = read_log(card)
+        title = c["live"]["title"]
+        days = sorted({r["day"] for r in log})
+        st = status(c, log)
+        if st["closable"]:
+            closable.append(title)
+            continue
+        if (not days or days[-1] < today.isoformat()) and today.weekday() < 5:
+            due.append(title)
+        if len(days) >= 2:
+            now, before = broken_on(c, log, days[-1]), broken_on(c, log, days[-2])
+            if now and now != before:
+                b = st["first_broken"]
+                newly.append(f"{title}：{b['name']}（{b['owner']}）")
+    parts = []
+    if newly:
+        parts.append("新断点 " + "；".join(newly))
+    if due:
+        parts.append("今天还没巡检 " + "、".join(due))
+    if closable:
+        parts.append("可以结案 " + "、".join(closable))
+    return ["gemba 上线核验：" + "。".join(parts) + "。用 gemba:live-check 处理。"] if parts else []
+
+
 def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["session-hook"]:
+        try:
+            for line in session_lines(gemba_home(), dt.date.today()):
+                print(line)
+        except Exception as e:  # never break session start
+            print(f"gemba live: session hook error: {e}", file=sys.stderr)
+        return 0
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd", choices=["check", "preflight", "run", "status"])
     ap.add_argument("card")

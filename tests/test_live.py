@@ -104,5 +104,34 @@ class LiveTest(unittest.TestCase):
         self.assertEqual(rows[0]["note"], "a b c")
 
 
+    def home_with_card(self):
+        home = Path(self.dir.name) / "home"
+        d = home / "work" / "p" / "live"
+        d.mkdir(parents=True)
+        card = d / "demo.toml"
+        card.write_text(CARD)
+        return home, card
+
+    def test_session_hook_due_on_weekday_silent_on_weekend(self):
+        import datetime as dt
+        home, _ = self.home_with_card()
+        mon, sat = dt.date(2026, 11, 16), dt.date(2026, 11, 21)
+        self.assertIn("今天还没巡检 demo", live.session_lines(home, mon)[0])
+        self.assertEqual(live.session_lines(home, sat), [])
+
+    def test_session_hook_new_break_and_closed_card(self):
+        import datetime as dt
+        home, card = self.home_with_card()
+        ok = [("t", d, i, "1", "pass", "") for d in ("2026-11-16",) for i in ("deploy", "route", "result")]
+        bad = [("t", "2026-11-17", "deploy", "1", "pass", ""), ("t", "2026-11-17", "route", "9", "fail", "q"),
+               ("t", "2026-11-17", "result", "1", "pass", "")]
+        live.append_log(card, ok + bad)
+        line = live.session_lines(home, dt.date(2026, 11, 17))[0]
+        self.assertIn("新断点 demo：downstream routing（partner team）", line)
+        self.assertNotIn("还没巡检", line)
+        card.write_text(CARD.replace('close_days = 2', 'close_days = 2\nclosed = "2026-11-17"'))
+        self.assertEqual(live.session_lines(home, dt.date(2026, 11, 17)), [])
+
+
 if __name__ == "__main__":
     unittest.main()

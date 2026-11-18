@@ -1,6 +1,6 @@
 ---
 name: live-check
-description: 上线之后核实改动在线上真的生效了，一直核到业务结果出来——把链路拆成一环一环（部署、配置/模型、流量/调用量、触发/命中、下游接收、下游处理、用户看到、业务结果），每环写预期、只读查询、负责人；逐环跑查询找出断在哪一环、归谁；数字过 check-number；起草催办、群同步（附数据）和异常说明（只起草，不发）；每天巡检核心指标，到结案标准提示结案。Use after a change, model, rule or strategy goes live（上线了 / 发布了 / 部署了 / 看看生效没有 / 有没有生效 / 线上效果怎么样 / 流量对不对 / 调用量对不对 / 用户看到了吗 / 指标巡检 / 复查观察项 / 同步一下效果）, when a watch item on the task board is due, and at the end of done-check for anything that ships.
+description: 上线之后核实改动在线上真的生效了，一直核到业务结果出来——把链路拆成一环一环（部署、配置/模型、流量/调用量、触发/命中、下游接收、下游处理、用户看到、业务结果），每环写预期、只读查询、负责人；逐环跑查询找出断在哪一环、归谁；数字过 check-number；起草催办、群同步（附数据）和异常说明（只起草，不发）；每天巡检核心指标，到结案标准提示结案。Use after a change, model, rule or strategy goes live（上线了 / 发布了 / 部署了 / 看看生效没有 / 有没有生效 / 线上效果怎么样 / 流量对不对 / 调用量对不对 / 用户看到了吗 / 指标巡检 / 巡检一下 / 同步一下效果）, when the session-start line says a live card is due, newly broken or closable, and at the end of done-check for anything that ships.
 ---
 
 # 上线生效核验
@@ -72,9 +72,9 @@ description: 上线之后核实改动在线上真的生效了，一直核到业�
 
 ## 4. 记录和跟进
 
-- 在任务板的观察项上记一笔（gemba:plan 的 `note`）：带上核验结论和关键数字。
-- **复查节奏**：链路没打通之前，每个工作日复查（`--check +1`）。打通之后，按 `metric` 环节每天巡检，直到 `closable` 为真。
-- `closable` 为真时，起草最后一次群同步，提示用户结案（plan 的 `done`），并在卡里记下结案日期。
+- **链路卡就是观察清单**。每次 `run` 的结果都追加进 `<卡>.log.tsv`，不需要另外的任务板。
+- **复查节奏**：每个工作日巡检一次。会话开始时，SessionStart hook 会给出一行提醒，列出今天还没巡检的卡、新出现断点的卡、可以结案的卡；没有这些就不出声。用户说"巡检一下"时，跑所有到期的卡。
+- `closable` 为真时，起草最后一次群同步。用户确认后，在卡的 `[live]` 里写上 `closed = "YYYY-MM-DD"`，从此 hook 不再提醒这张卡。
 - 这次核验暴露出的、以后上线都该查的东西（比如某个版本号字段不可靠、某类回调日志要用客户端解析），提议写进项目卡的 `facts` 或 `lessons`，用户同意后再写。
 
 ## 5. 汇报
