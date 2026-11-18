@@ -104,6 +104,8 @@ def mark_done(text: str, n: int, summary: str, today: dt.date) -> str:
 
 def main(argv: list[str]) -> int:
     cmd = argv[1] if len(argv) > 1 else "list"
+    if cmd == "stop-hook":  # removed in 0.12.0; sessions started before the update still call it
+        return 0
     cfg = config()
     if not cfg:
         print(f"gemba: no [learning] backlog configured in {gemba_home() / 'user.toml'}", file=sys.stderr)
