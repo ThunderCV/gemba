@@ -1,0 +1,689 @@
+<!doctype html>
+<html lang="zh-CN" data-accent="cobalt" data-paper="neutral">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>实时评分系统架构：100 毫秒内给每笔支付打分</title>
+<style data-gemba="foundation">
+/* gemba foundation：统一字体、颜色、间距和基础元素；页面怎么组织由每份报告自己决定。
+   改这里之后，对已有报告重跑 report.mjs build 就会更新。 */
+
+/* ---------- 1. 变量 ---------- */
+:root {
+  color-scheme: light dark;            /* 默认跟随系统；<html data-theme="light|dark"> 可固定 */
+  --paper: light-dark(#ffffff, #141517); --paper-2: light-dark(#f6f6f5, #1c1e21); --paper-3: light-dark(#ebebe9, #292c30);
+  --ink: light-dark(#17181a, #ececea); --ink-2: light-dark(#52555a, #b1b4b8); --ink-3: light-dark(#6b6e74, #94989d);
+  --rule: light-dark(#e3e3e1, #2c2f33); --rule-2: light-dark(#c5c6c5, #484c52);
+  --accent: light-dark(#2456c7, #8fb0ff);
+  --good: light-dark(#1a7a3c, #62c585); --warn: light-dark(#96590a, #e0a94f); --bad: light-dark(#b8302b, #f2837b);
+  /* 分类色：固定顺序，跟着实体走，不跟着排名走。明暗两套都过了色盲可分辨校验 */
+  --s1: light-dark(#2f6fd6, #4c8df0); --s2: light-dark(#df6526, #dd6c33); --s3: light-dark(#0d9c85, #12a48d); --s4: light-dark(#a24fb0, #b66cc6);
+  --context: light-dark(#b4b6b9, #5d6167);  /* 图里的陪衬、基线、非重点 */
+  --accent-wash: color-mix(in oklab, var(--accent) 9%, var(--paper));
+  --accent-soft: color-mix(in oklab, var(--accent) 28%, var(--paper));
+  --good-wash: color-mix(in oklab, var(--good) 10%, var(--paper));
+  --warn-wash: color-mix(in oklab, var(--warn) 11%, var(--paper));
+  --bad-wash: color-mix(in oklab, var(--bad) 9%, var(--paper));
+
+  /* 西文字体在前、中文在后：数字和英文用西文字形 */
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --serif: "New York", ui-serif, "Iowan Old Style", Charter, Georgia, "Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", "Microsoft YaHei", serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "PingFang SC", "Microsoft YaHei", monospace;
+  --head: var(--sans); --head-weight: 650;
+
+  --t-xs: .8125rem; --t-s: .9rem; --t-m: 1.0625rem; --t-l: 1.25rem; --t-xl: 1.6rem;
+  --t-display: clamp(1.95rem, 1.35rem + 2.5vw, 3rem);
+  --s-1: .5rem; --s-2: .75rem; --s-3: 1.25rem; --s-4: 2rem; --s-5: 3.25rem; --s-6: 4.75rem;
+  --radius: 6px;
+
+  --measure: 42rem;      /* 正文行长：约 40 个汉字 */
+  --wide: 68rem;         /* 图表、宽表 */
+  --gutter: clamp(1.15rem, 4vw, 3rem);
+}
+[data-paper="warm"] { --paper: light-dark(#fdfcf9, #171614); --paper-2: light-dark(#f6f4ee, #201e1b); --paper-3: light-dark(#ebe8df, #2e2b27); --rule: light-dark(#e5e2d9, #312e29); --rule-2: light-dark(#c9c5b9, #4e4a43); --ink: light-dark(#1c1a17, #eeebe5); --ink-2: light-dark(#57534b, #b8b2a7); --ink-3: light-dark(#6e695f, #9a9488); }
+[data-paper="cool"] { --paper: light-dark(#fbfcfd, #10151a); --paper-2: light-dark(#f1f4f7, #182027); --paper-3: light-dark(#e4e9ee, #242e37); --rule: light-dark(#dde3e9, #27313a); --rule-2: light-dark(#bdc6cf, #43505c); --ink: light-dark(#11181f, #e6ebef); --ink-2: light-dark(#4a5561, #aab5bf); --ink-3: light-dark(#626d79, #8c98a4); }
+[data-accent="teal"] { --accent: light-dark(#0b6e69, #5cc8bd); }
+[data-accent="plum"] { --accent: light-dark(#8a3470, #e69acb); }
+[data-accent="rust"] { --accent: light-dark(#a8431d, #f0a07c); }
+[data-accent="moss"] { --accent: light-dark(#47691c, #a9cd6f); }
+[data-accent="ink"]  { --accent: light-dark(#2b2f36, #d5d8dd); }
+[data-voice="serif"] { --head: var(--serif); --head-weight: 600; }
+[data-theme="light"] { color-scheme: light; }
+[data-theme="dark"]  { color-scheme: dark; }
+
+/* ---------- 2. 文字 ---------- */
+*, ::before, ::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-padding-top: 1.5rem; }
+body {
+  margin: 0; background: var(--paper); color: var(--ink);
+  font: 400 var(--t-m)/1.75 var(--sans);
+  text-autospace: normal; text-spacing-trim: trim-start;   /* 中英文之间自动留空，不用手打空格 */
+  line-break: strict; overflow-wrap: break-word;
+  -webkit-font-smoothing: antialiased;
+}
+h1, h2, h3, h4 { font-family: var(--head); font-weight: var(--head-weight); color: var(--ink); text-wrap: balance; margin: 0; }
+h1, h2 { word-break: keep-all; overflow-wrap: anywhere; }   /* 大标题只在标点、空格或 <wbr> 处换行；一整段放不下时才断在字中间 */
+h1 { font-size: var(--t-display); line-height: 1.22; letter-spacing: -.012em; }
+h2 { font-size: var(--t-xl); line-height: 1.35; margin-top: var(--s-6); margin-bottom: var(--s-2); }
+h3 { font-size: 1.15rem; line-height: 1.5; margin-top: var(--s-4); margin-bottom: var(--s-1); }
+h4 { font-size: var(--t-m); line-height: 1.6; margin-top: var(--s-3); }
+:is(figure, .split > *, .aside) > :is(h2, h3, h4):first-child { margin-top: 0; }
+p, ul, ol, dl { margin: 0 0 1.05em; }
+p { text-wrap: pretty; }
+ul, ol { padding-left: 1.4em; }
+li + li { margin-top: .35em; }
+li::marker { color: var(--ink-3); }
+a { color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: .2em; }
+strong { font-weight: 620; }
+small, .small { font-size: var(--t-s); }
+.muted { color: var(--ink-2); }
+.num { font-variant-numeric: tabular-nums; }
+.lede { font-size: var(--t-l); line-height: 1.7; }
+.meta { font-size: var(--t-s); color: var(--ink-3); line-height: 1.6; }
+code, pre, kbd { font-family: var(--mono); }
+code { font-size: .88em; background: var(--paper-2); padding: .12em .35em; border-radius: 4px; overflow-wrap: anywhere; }
+pre { font-size: .84rem; line-height: 1.65; background: var(--paper-2); padding: 1rem 1.15rem; border-radius: var(--radius); overflow-x: auto; margin: var(--s-3) 0; }
+pre code { background: none; padding: 0; font-size: inherit; overflow-wrap: normal; }
+hr { border: 0; border-top: 1px solid var(--rule); margin: var(--s-5) 0; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 3px; }
+math { font-size: 1.1em; }
+math[display="block"] { margin: var(--s-3) 0; overflow-x: auto; overflow-y: hidden; padding: .2em 0; }
+
+/* ---------- 3. 版面 ----------
+   .page 是三档宽度的网格：直接子元素默认占正文宽，加 .wide / .full 就突破出去。
+   想要别的结构（左右分栏、侧边目录、整屏图）直接写自己的 grid，不必用它。 */
+.page {
+  display: grid;
+  grid-template-columns:
+    [full-start] minmax(var(--gutter), 1fr)
+    [wide-start] minmax(0, calc((var(--wide) - var(--measure)) / 2))
+    [text-start] min(var(--measure), 100% - 2 * var(--gutter)) [text-end]
+    minmax(0, calc((var(--wide) - var(--measure)) / 2)) [wide-end]
+    minmax(var(--gutter), 1fr) [full-end];
+  padding: clamp(2.25rem, 6vw, 5rem) 0 var(--s-6);
+}
+.page > * { grid-column: text; min-width: 0; }
+.page > .wide { grid-column: wide; }
+.page > .full { grid-column: full; }
+/* .page.start：正文和图表共用一条左边线，正文右侧留出 .aside 的位置（旁注、小图、出处） */
+.page.start { grid-template-columns: [full-start] minmax(var(--gutter), 1fr) [wide-start text-start] min(var(--measure), 100% - 2 * var(--gutter)) [text-end] minmax(0, calc(var(--wide) - var(--measure))) [wide-end] minmax(var(--gutter), 1fr) [full-end]; }
+.page.start > .aside { grid-column: text-end / wide-end; padding-left: var(--s-5); font-size: var(--t-s); line-height: 1.65; color: var(--ink-2); }
+@media (max-width: 60rem) { .page.start > .aside { grid-column: text; padding-left: 0; } }
+/* 等分并排；--min 是每栏最窄宽度，放不下就自动换行 */
+.split { display: grid; gap: var(--s-4); grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--min, 17rem)), 1fr)); }
+.split > * { min-width: 0; }
+
+/* ---------- 4. 图和表 ---------- */
+figure { margin: var(--s-4) 0; min-width: 0; }
+figcaption { font-size: var(--t-s); line-height: 1.65; color: var(--ink-2); margin-top: var(--s-2); max-width: 46rem; }
+.fig-title { font-size: var(--t-m); font-weight: 620; line-height: 1.5; margin: 0 0 .15rem; color: var(--ink); }
+.fig-sub { font-size: var(--t-s); color: var(--ink-2); margin: 0 0 var(--s-2); line-height: 1.6; }
+img, svg { max-width: 100%; }
+.chart { position: relative; min-width: 0; }
+.chart > svg { display: block; height: auto; overflow: visible; font: 400 12.5px/1 var(--sans); }
+.chart text { fill: var(--ink-2); font-variant-numeric: tabular-nums; paint-order: stroke; stroke: var(--chart-bg, var(--paper)); stroke-width: 3px; stroke-linejoin: round; }   /* 描一圈底色，压在线上也能读；图放在别的底色上时设 --chart-bg */
+.chart text.on { stroke: none; }                 /* 写在色块里面的字 */
+.chart text.strong { fill: var(--ink); font-weight: 620; }
+.chart .grid { stroke: var(--rule); } .chart .axis { stroke: var(--rule-2); }
+.chart .cross { stroke: var(--ink-3); stroke-dasharray: 2 3; }
+.tip { position: absolute; z-index: 5; pointer-events: none; background: var(--ink); color: var(--paper); font-size: var(--t-xs); line-height: 1.55; padding: .4rem .6rem; border-radius: 5px; width: max-content; max-width: 15rem; font-variant-numeric: tabular-nums; }
+.key { display: flex; flex-wrap: wrap; gap: .3rem 1.2rem; font-size: var(--t-s); color: var(--ink-2); margin: 0 0 var(--s-2); padding: 0; list-style: none; }
+.key > * { margin: 0; } .key i { display: inline-block; width: .85em; height: .85em; border-radius: 2px; background: var(--c, var(--context)); margin-right: .45em; vertical-align: -.06em; }
+.key i.line { height: 0; border-top: 2.5px solid var(--c, var(--context)); background: none; border-radius: 0; width: 1.2em; vertical-align: .25em; }
+.key i.dot { border-radius: 50%; } .key i.ring { border-radius: 50%; background: none; border: 2px solid var(--c, var(--context)); }
+
+/* 宽表、宽图套 .scroll，页面本身不横向滚动；右边缘的渐变表示还能往右滑 */
+.scroll { overflow-x: auto; margin: var(--s-3) 0; background: linear-gradient(90deg, var(--paper) 30%, transparent) left / 2.5rem 100% no-repeat local, linear-gradient(270deg, var(--paper) 30%, transparent) right / 2.5rem 100% no-repeat local, linear-gradient(270deg, var(--rule), transparent) right / .7rem 100% no-repeat scroll; }
+:where(.scroll :is(th, td):not(.num)) { min-width: 5.5em; } :where(.scroll tr > :first-child) { min-width: 7em; }   /* :where 不占优先级，报告里随手就能改 */
+table { border-collapse: collapse; width: 100%; font-size: var(--t-s); line-height: 1.6; }
+caption { text-align: left; font-weight: 620; font-size: var(--t-m); padding-bottom: var(--s-1); }
+th, td { text-align: left; vertical-align: top; padding: .55rem 1.1rem .55rem 0; border-bottom: 1px solid var(--rule); }
+th:last-child, td:last-child { padding-right: 0; }
+thead th { font-weight: 500; color: var(--ink-2); border-bottom-color: var(--rule-2); vertical-align: bottom; }
+tbody th { font-weight: 500; }
+th.num, td.num { text-align: right; white-space: nowrap; }
+tr.pick > * { border-block: 1.5px solid var(--accent); } tr.pick > :first-child, tr.pick > .num { font-weight: 620; }   /* 表里要突出的一行 */
+thead:has(+ tbody > tr.pick:first-child) th { border-bottom-color: var(--accent); }
+td.heat { background: color-mix(in oklab, var(--heat, var(--accent)) calc(var(--v, 0) * 42%), var(--paper)); padding-right: .7rem; }  /* --v: 0–1 */
+
+/* ---------- 5. 少量通用部件（按需用，不是必备清单） ---------- */
+.note { font-size: var(--t-s); line-height: 1.7; border-top: 1px solid var(--rule-2); padding-top: var(--s-1); margin: var(--s-3) 0; color: var(--ink-2); }
+.note > strong:first-child { color: var(--ink); }
+.sim { font-size: var(--t-s); line-height: 1.65; color: var(--ink-2); border-block: 1px solid var(--rule); padding: .6rem 0; margin: var(--s-3) 0; }   /* 模拟数据声明 */
+.sim > strong:first-child { color: var(--warn); margin-right: .5em; }
+dl.facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .35rem 1.5rem; font-size: var(--t-s); }
+dl.facts dt { color: var(--ink-3); } dl.facts dd { margin: 0; }
+details { border-top: 1px solid var(--rule); }
+details:last-of-type { border-bottom: 1px solid var(--rule); }
+summary { cursor: pointer; padding: .7rem 0; font-weight: 560; }
+summary::marker { color: var(--ink-3); }
+details[open] > summary { padding-bottom: .4rem; }
+
+.controls { display: grid; gap: var(--s-2) var(--s-4); grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); margin: var(--s-2) 0 var(--s-3); font-size: var(--t-s); }
+.controls label { display: grid; grid-template-columns: 1fr auto; gap: .1rem .75rem; align-items: baseline; }
+.controls output { font-weight: 620; font-variant-numeric: tabular-nums; }
+.controls input[type="range"] { order: 1; grid-column: 1 / -1; width: 100%; height: 1.75rem; margin: 0; accent-color: var(--accent); }
+button, select { font: inherit; font-size: var(--t-s); color: var(--ink); background: var(--paper); border: 1px solid var(--rule-2); border-radius: var(--radius); padding: .4rem .85rem; min-height: 2.25rem; }
+button { cursor: pointer; } button:hover:not(:disabled) { border-color: var(--ink-3); background: var(--paper-2); }
+button:disabled { opacity: .45; cursor: default; }
+.seg { display: inline-flex; flex-wrap: wrap; gap: 2px; border: 0; padding: 3px; margin: 0; background: var(--paper-3); border-radius: calc(var(--radius) + 2px); }
+.seg label { position: relative; cursor: pointer; }
+.seg input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.seg span { display: block; padding: .3rem .8rem; border-radius: var(--radius); font-size: var(--t-s); color: var(--ink-2); }
+.seg input:checked + span { background: var(--paper); color: var(--ink); font-weight: 560; }
+.seg input:focus-visible + span { outline: 2px solid var(--accent); }
+.stepper { display: flex; align-items: center; gap: .6rem; margin: var(--s-2) 0; font-size: var(--t-s); color: var(--ink-2); font-variant-numeric: tabular-nums; }
+
+/* 关系图：节点是普通 HTML（文字会换行、手机上可改排法），连线由 G.wires 测量后绘制 */
+.diagram { position: relative; --wire: var(--ink-3); }
+.diagram > svg.wires { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; max-width: none; }
+.node { position: relative; background: var(--paper); border: 1px solid var(--rule-2); border-radius: var(--radius); padding: .6rem .8rem; font-size: var(--t-s); line-height: 1.5; min-width: 0; }
+.node b { display: block; font-weight: 620; }
+.node small { display: block; font-size: var(--t-xs); color: var(--ink-2); }
+.node.key-node { border-color: var(--accent); background: var(--accent-wash); }
+.wires path { fill: none; stroke: var(--wire); stroke-width: 1.5; }
+.wires path.head { fill: var(--wire); stroke: none; }
+.wires .hot { --wire: var(--accent); } .wires .hot path:not(.head) { stroke-width: 2.25; }
+.wires .off { opacity: .22; }
+.wires .dash path:not(.head) { stroke-dasharray: 4 4; }
+.wires text { font: 400 12px/1 var(--sans); fill: var(--ink-2); paint-order: stroke; stroke: var(--paper); stroke-width: 6px; stroke-linejoin: round; }
+
+/* 时序图：<ol class="seq" style="--n:4"> 首行 li.actors 放角色；
+   每条消息 <li style="--from:1;--to:3"><span>文字</span></li>，--from 写靠左的角色，反向加 .back */
+.seq { --col: calc(100% / var(--n)); list-style: none; margin: var(--s-3) 0; padding: 0 0 .75rem; font-size: var(--t-s); line-height: 1.45; min-width: calc(var(--n) * 9rem);
+  background: repeating-linear-gradient(90deg, transparent 0 calc(var(--col) / 2 - .5px), var(--rule-2) calc(var(--col) / 2 - .5px) calc(var(--col) / 2 + .5px), transparent calc(var(--col) / 2 + .5px) var(--col)); }
+.seq > li { margin: 0; }
+.seq > .actors { display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); gap: .75rem; text-align: center; font-weight: 620; background: var(--paper); padding-bottom: .5rem; }
+.seq > .actors small { display: block; font-weight: 400; color: var(--ink-2); font-size: var(--t-xs); }
+.seq > li:not(.actors) { position: relative; margin-left: calc((var(--from) - .5) * var(--col)); width: calc((var(--to) - var(--from)) * var(--col)); padding: .8rem .8rem .3rem; border-bottom: 1.5px solid var(--ink-2); text-align: center; }
+.seq > li > span { background: var(--paper); padding: 0 .3rem; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
+.seq > li:not(.actors)::after { content: ""; position: absolute; right: 0; bottom: -5.5px; border: 5px solid transparent; border-left: 7px solid var(--ink-2); border-right: 0; }
+.seq > li.back { border-bottom-style: dashed; }
+.seq > li.back::after { right: auto; left: 0; border: 5px solid transparent; border-right: 7px solid var(--ink-2); border-left: 0; }
+
+/* ---------- 6. 环境 ---------- */
+@media (max-width: 40rem) { :root { --t-m: 1rem; --t-l: 1.125rem; --t-xl: 1.4rem; --s-5: 2.5rem; --s-6: 4rem; } }
+@media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
+@media print {
+  :root, [data-theme], [data-paper] { color-scheme: light; --paper: #fff; }
+  @page { size: A4; margin: 16mm 15mm; }
+  html { font-size: 12.5px; }
+  body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .page { display: block; } main { padding: 0 !important; } main > :last-child { margin-bottom: 0; }
+  h2 { margin-top: var(--s-5); } h1, h2, h3, h4, .fig-title, .fig-sub { break-after: avoid; }
+  figure, tr, .node, pre, .split > * { break-inside: avoid; }
+  .scroll, pre { overflow: visible; } .scroll { background: none; } pre { white-space: pre-wrap; }
+  button, .tip, .no-print { display: none !important; }
+  a { color: inherit; }
+}
+</style>
+<style>
+  /* 技术手册的版面：架构图占满首屏宽度，下面左侧是跟随目录，右侧是正文 */
+  .doc { max-width: 82rem; margin: 0 auto; padding: clamp(2rem, 4vw, 3.5rem) var(--gutter) var(--s-6); }
+  h1 { font-size: clamp(1.8rem, 1.3rem + 1.8vw, 2.5rem); }
+  .doc > header { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--s-2) var(--s-5); align-items: end; }
+  .doc > header p { margin: 0; }
+  .map { margin: var(--s-3) 0 0; }
+  .map-head { display: flex; flex-wrap: wrap; gap: .75rem 1.5rem; align-items: center; justify-content: space-between; border: 0; padding: 0; margin: 0 0 var(--s-3); }
+  .arch { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3.9rem 5.2rem; }
+  .arch .node { transition: opacity .15s; }
+  .node em { font-style: normal; font-size: var(--t-xs); color: var(--ink-2); display: block; margin-top: .15rem; }
+  .node.sync { border-color: var(--accent); }
+  .node.hit { border-color: var(--bad); background: var(--bad-wash); }
+  .node.soft { border-color: var(--warn); border-style: dashed; background: var(--warn-wash); }
+  .node.dim { opacity: .6; }
+  .p1 { grid-area: 1 / 1; } .p2 { grid-area: 1 / 2; } .p3 { grid-area: 1 / 4; }
+  .p4 { grid-area: 2 / 1; } .p5 { grid-area: 2 / 2; } .p6 { grid-area: 2 / 3; } .p7 { grid-area: 2 / 4; }
+  .p8 { grid-area: 3 / 1; } .p9 { grid-area: 3 / 2; } .p10 { grid-area: 3 / 4; }
+  .fault { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--s-2) var(--s-4); margin: var(--s-4) 0 0; font-size: var(--t-s); line-height: 1.7; min-height: 6.5rem; }
+  .fault dt { font-weight: 620; } .fault dd { margin: 0; color: var(--ink-2); }
+  .cols { display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: 0 4.5rem; margin-top: var(--s-5); }
+  .toc { position: sticky; top: 1.5rem; align-self: start; font-size: var(--t-s); line-height: 1.5; }
+  .toc ol { list-style: none; margin: 0; padding: 0; } .toc li { margin: 0; }
+  .toc a { display: block; padding: .32rem 0 .32rem .9rem; color: var(--ink-2); text-decoration: none; border-left: 2px solid var(--rule); }
+  .toc a:hover { color: var(--ink); } .toc a.on { color: var(--ink); border-left-color: var(--accent); font-weight: 560; }
+  .body > section > p, .body > section > ul { max-width: var(--measure); }
+  .body > section:first-child h2 { margin-top: 0; }
+  .adr { display: grid; grid-template-columns: minmax(0, 15rem) minmax(0, 1fr); gap: .5rem var(--s-4); border-top: 1px solid var(--rule-2); padding: var(--s-3) 0; }
+  .adr h3 { margin: 0; font-size: var(--t-m); } .adr p { margin: 0 0 .5rem; font-size: var(--t-s); line-height: 1.75; max-width: var(--measure); }
+  .adr p b { font-weight: 560; color: var(--ink-3); margin-right: .5em; }
+  @media (max-width: 62rem) {
+    .doc > header, .cols { grid-template-columns: minmax(0, 1fr); }
+    .toc { position: static; margin-bottom: var(--s-4); } .toc ol { columns: 2; column-gap: 1.5rem; }
+  }
+  @media (max-width: 40rem) {
+    .arch { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2.6rem 1.6rem; }
+    .arch .node { grid-area: auto; }
+    .p1 { order: 1; } .p2 { order: 2; } .p6 { order: 3; } .p3 { order: 4; } .p5 { order: 5; } .p7 { order: 6; } .p4 { order: 7; } .p10 { order: 8; } .p8 { order: 9; } .p9 { order: 10; }
+    .fault, .adr { grid-template-columns: minmax(0, 1fr); }
+  }
+  @media print { .toc { display: none; } .adr { break-inside: avoid; } .cols { display: block; } }
+</style>
+</head>
+<body>
+<main class="doc">
+  <header>
+    <h1>100毫秒内<wbr>给每笔支付打分：实时评分系统架构</h1>
+    <p>支付时同步算出风险分，超时就降级，绝不挡住付款。蓝色是请求必经的同步路径，其余都在后台异步完成，任何一个出问题都不会让支付失败。</p>
+  </header>
+  <p class="sim"><strong>模拟数据</strong>系统、流量和耗时均为虚构，用来示范架构报告的写法，不对应任何真实系统。日期 2026-12-29。</p>
+
+  <section class="map" aria-label="架构图">
+    <fieldset class="map-head">
+      <span class="small muted">选一个故障，看影响停在哪里</span>
+      <span class="seg" id="seg">
+        <label><input type="radio" name="fault" value="ok" checked><span>正常</span></label>
+        <label><input type="radio" name="fault" value="redis"><span>特征库变慢</span></label>
+        <label><input type="radio" name="fault" value="model"><span>模型服务不可用</span></label>
+        <label><input type="radio" name="fault" value="lag"><span>事件积压</span></label>
+        <label><input type="radio" name="fault" value="bad"><span>新模型有问题</span></label>
+      </span>
+    </fieldset>
+    <div class="diagram arch" id="arch">
+      <div class="node sync p1" id="pay"><b>支付服务</b><small>发起评分，等 100 ms</small></div>
+      <div class="node sync p2" id="api"><b>评分 API</b><small>取特征、调模型、套阈值</small><em>无状态，6 副本</em></div>
+      <div class="node sync p3" id="model"><b>模型服务</b><small>GBDT，平均 5 ms</small><em>5 副本 × 4 线程</em></div>
+      <div class="node p4" id="bus"><b>事件总线</b><small>支付、登录、评分日志</small><em>Kafka，保留 7 天</em></div>
+      <div class="node p5" id="flink"><b>流计算</b><small>滑动窗口计数和金额</small><em>Flink，按用户分区</em></div>
+      <div class="node sync p6" id="store"><b>在线特征库</b><small>34 个特征，按主键读</small><em>Redis，过期 48 小时</em></div>
+      <div class="node p7" id="reg"><b>模型仓库</b><small>版本、阈值、灰度比例</small></div>
+      <div class="node p8" id="mon"><b>监控</b><small>延迟、特征新鲜度、分数分布</small></div>
+      <div class="node p9" id="lake"><b>数据湖</b><small>全部事件和当时的特征值</small></div>
+      <div class="node p10" id="train"><b>训练任务</b><small>每周重训，离线评估达标才入库</small></div>
+    </div>
+    <dl class="fault" id="fault" aria-live="polite"></dl>
+  </section>
+
+  <div class="cols">
+    <nav class="toc" aria-label="目录"><ol>
+      <li><a href="#budget">100 ms 怎么花</a></li><li><a href="#timeout">超时了怎么办</a></li><li><a href="#features">特征在哪里算</a></li><li><a href="#capacity">要多少副本</a></li><li><a href="#decisions">关键取舍</a></li><li><a href="#watch">监控什么</a></li><li><a href="#open">还没解决的</a></li>
+    </ol></nav>
+    <div class="body">
+      <section id="budget">
+        <h2>一次74 ms的请求，网络和读特征占了一半</h2>
+        <p>下面是一次偏慢的请求，离 100 ms 上限还剩 26 ms。三组特征并行读取，总耗时取决于最慢的那一组，所以这里优化单组的长尾，比减少特征数量更有用。</p>
+        <figure><p class="fig-title">一次偏慢请求的时间线</p><p class="fig-sub">毫秒。蓝色在同步路径上，灰色不占用请求时间。</p><div id="fall"></div></figure>
+      </section>
+
+      <section id="timeout">
+        <h2>超时不报错，而是换一种答案</h2>
+        <p>评分 API 给每个下游单独设了时限，加起来小于 100 ms。特征库超过 25 ms 没返回，就用默认值继续；模型超过 40 ms 没返回，就改用规则分。返回里会标明这个答案打了折扣。如果连评分 API 都没有响应，支付服务等满 100 ms 后按本地规则处理。</p>
+        <div class="scroll">
+          <ol class="seq" style="--n:4" aria-label="特征库超时时的调用顺序">
+            <li class="actors"><span>支付服务</span><span>评分 API</span><span>在线特征库</span><span>模型服务</span></li>
+            <li style="--from:1;--to:2"><span>评分请求，截止 100 ms</span></li>
+            <li style="--from:2;--to:3"><span>读 3 组特征，限 25 ms</span></li>
+            <li class="back" style="--from:2;--to:3"><span>用户、设备返回，商户超时</span></li>
+            <li style="--from:2;--to:4"><span>39 个真实值 + 3 个默认值，限 40 ms</span></li>
+            <li class="back" style="--from:2;--to:4"><span>分数 0.31</span></li>
+            <li class="back" style="--from:1;--to:2"><span>通过，degraded = 商户</span></li>
+          </ol>
+        </div>
+        <p><code>degraded</code> 字段会写进日志。训练时排除这些样本，否则模型会学到「商户特征等于默认值」这种假规律。</p>
+      </section>
+
+      <section id="features">
+        <h2>特征放在哪里算，看它多久会变</h2>
+        <div class="scroll"><table>
+          <thead><tr><th scope="col">特征</th><th scope="col">例子</th><th scope="col">在哪里算</th><th scope="col" class="num">新鲜度</th><th scope="col" class="num">个数</th><th scope="col" style="min-width:13em">为什么</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">请求自带</th><td>金额、币种、渠道</td><td>评分 API</td><td class="num">0</td><td class="num">8</td><td>已经在请求里，不用存</td></tr>
+            <tr><th scope="row">短窗口</th><td>10 分钟内支付次数</td><td>流计算</td><td class="num">约 2 秒</td><td class="num">14</td><td>盗刷集中在几分钟内，晚算就没有意义</td></tr>
+            <tr><th scope="row">长窗口</th><td>近 30 天平均金额</td><td>每日批量，写入特征库</td><td class="num">1 天</td><td class="num">17</td><td>一天之内几乎不变，流计算要多存 30 天状态</td></tr>
+            <tr><th scope="row">画像</th><td>商户行业、开户时长</td><td>变更时更新</td><td class="num">分钟级</td><td class="num">3</td><td>变化很少，按变更推送最省</td></tr>
+          </tbody></table></div>
+        <p>训练和线上共用同一份特征定义。评分时把用到的特征值原样写进日志，训练直接读日志，而不是事后重算。这样多花一些存储，换来训练和线上看到的一定是同一个数。</p>
+      </section>
+
+      <section id="capacity">
+        <h2>容量不是平均值问题：利用率过了90%，延迟才突然爆发</h2>
+        <p>模型服务每次推理平均 5 ms，每个副本 4 个线程，理论上能扛 800 QPS。峰值 3,000 QPS，4 个副本确实够，直到坏掉一个。把副本数拖到 4 看看，就知道为什么配 5 个。</p>
+        <form id="cap" class="controls">
+          <label>峰值 QPS <input type="range" name="q" min="500" max="6000" step="100" value="3000" data-fmt="int"> <output name="q"></output></label>
+          <label>平均推理耗时 <input type="range" name="ms" min="2" max="15" step="0.5" value="5" data-unit=" ms"> <output name="ms"></output></label>
+          <label>副本数 <input type="range" name="n" min="1" max="16" step="1" value="5"> <output name="n"></output></label>
+        </form>
+        <figure style="margin-top:0"><p class="fig-title">推理 P99 随流量的变化</p><p class="fig-sub">毫秒，含排队。实线是当前副本数，虚线是坏掉一个副本之后。</p><div id="queue"></div><figcaption id="capsay" aria-live="polite" style="font-size:var(--t-m);color:var(--ink)"></figcaption></figure>
+        <details><summary>计算假设</summary><p class="small">按 M/M/c 排队模型估算：请求随机到达，推理时间服从指数分布，所有线程共用一个队列。真实推理时间的波动通常比指数分布小，所以这里的 P99 偏保守；突发流量不满足随机到达，又会偏乐观。上线前要用压测校准。</p></details>
+      </section>
+
+      <section id="decisions">
+        <h2>四个关键取舍</h2>
+        <div class="adr"><h3>同步打分，不是先放行再追查</h3><div><p><b>换来</b>付款前就能拦截，不用事后追款。</p><p><b>代价</b>评分系统进入支付主链路，必须有降级方案。</p><p><b>何时重新考虑</b>如果业务允许延迟结算，异步打分可以用更大的模型。</p></div></div>
+        <div class="adr"><h3>特征预先算好，不在请求时现算</h3><div><p><b>换来</b>读取是一次主键查询，耗时稳定。</p><p><b>代价</b>新增一个特征要改流任务并回填，约需 2 天。</p><p><b>何时重新考虑</b>需要大量「请求 × 历史」交叉特征时。</p></div></div>
+        <div class="adr"><h3>模型单独部署，不嵌进 API</h3><div><p><b>换来</b>模型和 API 各自发布、各自扩容，灰度只动一边。</p><p><b>代价</b>多一次网络往返，约 2 ms。</p><p><b>何时重新考虑</b>延迟预算压到 30 ms 以内时。</p></div></div>
+        <div class="adr"><h3>用 GBDT，不用深度模型</h3><div><p><b>换来</b>CPU 就能跑，5 ms 出结果，能解释每次拒绝的原因。</p><p><b>代价</b>用不上行为序列里的顺序信息。</p><p><b>何时重新考虑</b>离线实验里序列模型的提升足以覆盖 GPU 成本时。</p></div></div>
+      </section>
+
+      <section id="watch">
+        <h2>监控按「多快会伤到人」排序</h2>
+        <div class="scroll"><table>
+          <thead><tr><th scope="col">看什么</th><th scope="col">告警线</th><th scope="col">多久发现</th><th scope="col" style="min-width:14em">触发之后</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">P99 延迟、降级比例</th><td>&gt; 90 ms，或降级 &gt; 1%</td><td>1 分钟</td><td>值班处理；降级 &gt; 10% 自动切到规则分</td></tr>
+            <tr><th scope="row">特征新鲜度、缺失率</th><td>短窗口延迟 &gt; 60 秒</td><td>5 分钟</td><td>检查事件积压；评分继续，日志打标</td></tr>
+            <tr><th scope="row">分数分布</th><td>和上周同时段相比 PSI &gt; 0.2</td><td>1 小时</td><td>灰度中自动回滚；全量时人工判断</td></tr>
+            <tr><th scope="row">拦截准确率</th><td>低于上线时 5 个百分点</td><td>约 30 天</td><td>触发重训。标签来自拒付，天然滞后</td></tr>
+          </tbody></table></div>
+        <p>前三项都是间接信号，因为真正的答案要 30 天后才知道。分数分布异常不等于模型错了，但它是能最早看到的线索。</p>
+      </section>
+
+      <section id="open">
+        <h2>还没解决的</h2>
+        <ul>
+          <li><strong>被拦截的交易没有标签。</strong>拦下来就不知道它是不是真的有问题，模型会越来越相信自己。建议放行 0.5% 的高分小额交易用来校准，需要风控负责人同意这笔成本。</li>
+          <li><strong>只有一个机房。</strong>整个机房故障时，支付服务靠本地规则兜底。异地双活要先解决特征库的跨地域同步。</li>
+          <li><strong>大促流量没有压测过。</strong>上面的容量估算基于随机到达，秒杀类活动不符合这个假设。</li>
+        </ul>
+      </section>
+    </div>
+  </div>
+</main>
+<script data-gemba="kit">
+/* gemba kit：无依赖的小绘图库。只管比例尺、坐标轴、悬停、连线和控件绑定，画什么由报告自己写。 */
+const G = (() => {
+  const NS = 'http://www.w3.org/2000/svg';
+  const $ = t => typeof t === 'string' ? document.querySelector(t) : t;
+  const el = (tag, attrs = {}, parent, text) => {
+    const n = document.createElementNS(NS, tag);
+    for (const k in attrs) if (attrs[k] != null) k === 'style' ? n.style.cssText = attrs[k] : n.setAttribute(k, attrs[k]);
+    if (text != null) n.textContent = text;
+    if (parent) parent.append(n);
+    return n;
+  };
+  const r1 = v => Math.round(v * 10) / 10;
+
+  /* 比例尺 */
+  const niceTicks = (a, b, n = 5) => {
+    const raw = (b - a) / n, p = 10 ** Math.floor(Math.log10(raw)), f = raw / p;
+    const step = (f < 1.5 ? 1 : f < 3.5 ? 2 : f < 7.5 ? 5 : 10) * p, out = [];
+    for (let v = Math.ceil(a / step - 1e-9) * step; v <= b + step * 1e-6; v += step) out.push(+v.toPrecision(12));
+    return out;
+  };
+  const linear = ([a, b], [c, d]) => {
+    const f = v => c + (v - a) / (b - a) * (d - c);
+    f.invert = p => a + (p - c) / (d - c) * (b - a);
+    f.ticks = n => niceTicks(Math.min(a, b), Math.max(a, b), n); f.domain = [a, b]; f.range = [c, d];
+    return f;
+  };
+  const log = ([a, b], range) => {
+    const s = linear([Math.log10(a), Math.log10(b)], range), f = v => s(Math.log10(v));
+    f.invert = p => 10 ** s.invert(p); f.domain = [a, b]; f.range = range;
+    f.ticks = () => { const o = []; for (let e = Math.ceil(Math.log10(a) - 1e-9); e <= Math.log10(b) + 1e-9; e++) o.push(10 ** e); return o; };
+    return f;
+  };
+  /* time(['2026-12-01', '2027-01-15'], range)：日期写 'YYYY-MM-DD'，刻度按天、周或月自动取 */
+  const time = ([a, b], range) => {
+    const D = 864e5, ms = v => typeof v === 'string' ? Date.parse(v) : +v, iso = t => new Date(t).toISOString().slice(0, 10);
+    const s = linear([ms(a), ms(b)], range), f = v => s(ms(v));
+    f.invert = p => iso(Math.round(s.invert(p) / D) * D); f.domain = [a, b]; f.range = range; f.fmt = v => ms(b) - ms(a) > 330 * D ? v.slice(0, 7) : v.slice(5);
+    f.ticks = (n = 7) => {
+      const A = ms(a), B = ms(b), days = (B - A) / D, k = [1, 2, 7, 14].find(d => days / d <= n), o = [];
+      if (k) for (let t = A; t <= B; t += k * D) o.push(iso(t));
+      else { const q = [1, 2, 3, 6, 12].find(m => days / 30.4 / m <= n) || 12, d = new Date(A); for (let i = d.getUTCDate() > 1 ? 1 : 0, t; (t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + i, 1)) <= B; i += q) o.push(iso(t)); }
+      return o;
+    };
+    return f;
+  };
+  const band = (keys, [c, d], pad = .25) => {
+    const step = (d - c) / keys.length, f = k => c + keys.indexOf(k) * step + step * pad / 2;
+    f.bw = step * (1 - pad); f.mid = k => f(k) + f.bw / 2; f.keys = keys; f.range = [c, d];
+    return f;
+  };
+  const line = pts => pts.map((p, i) => (i ? 'L' : 'M') + r1(p[0]) + ' ' + r1(p[1])).join('');
+  const area = (pts, y0) => pts.length ? line(pts) + `L${r1(pts.at(-1)[0])} ${r1(y0)}L${r1(pts[0][0])} ${r1(y0)}Z` : '';
+
+  /* chart(容器, {label, height, margin, draw})：按容器实际宽度重画，所以手机上字号不会缩小。
+     height / margin 可以是 (宽度) => 值。draw(c) 里 c.w / c.h 是绘图区尺寸，c.narrow 表示窄屏。 */
+  const chart = (host, opt) => {
+    host = $(host); host.classList.add('chart');
+    const svg = el('svg', { role: 'img', 'aria-label': opt.label || host.dataset.label });
+    const tip = document.createElement('div'); tip.className = 'tip'; tip.hidden = true;
+    host.append(svg, tip);
+    let last = 0;
+    const val = (v, w) => typeof v === 'function' ? v(w) : v;
+    const render = () => {
+      const W = host.clientWidth; if (!W) return; last = W;
+      const H = val(opt.height, W) || 300, m = { t: 14, r: 14, b: 34, l: 46, ...val(opt.margin, W) };
+      svg.replaceChildren(); svg.onpointermove = svg.onpointerleave = svg.onkeydown = svg.onblur = null; svg.removeAttribute('tabindex'); tip.hidden = true;
+      svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('width', W);
+      const g = el('g', { transform: `translate(${m.l},${m.t})` }, svg);
+      const c = { svg, g, m, W, H, w: W - m.l - m.r, h: H - m.t - m.b, narrow: W < 520 };
+      c.add = (tag, a, text) => el(tag, a, g, text);
+      c.text = (x, y, s, a = {}) => el('text', { x: r1(x), y: r1(y), ...a }, g, s);
+      /* axes({x, y, xf, yf, xt, yt, xl, yl, grid})：f 格式、t 刻度值或个数、l 轴标题 */
+      c.axes = o => {
+        const grid = o.grid ?? 'y';
+        if (o.y) for (const v of Array.isArray(o.yt) ? o.yt : o.y.keys || o.y.ticks(o.yt || 5)) {
+          const y = o.y.keys ? o.y.mid(v) : o.y(v);
+          if (grid.includes('y') && !o.y.keys) el('line', { x1: 0, x2: c.w, y1: y, y2: y, class: 'grid' }, g);
+          el('text', { x: -9, y: y + 4, 'text-anchor': 'end' }, g, o.yf ? o.yf(v) : v);
+        }
+        if (o.x) for (const v of Array.isArray(o.xt) ? o.xt : o.x.keys || o.x.ticks(o.xt || (c.narrow ? 4 : 7))) {
+          const x = o.x.keys ? o.x.mid(v) : o.x(v);
+          if (grid.includes('x') && !o.x.keys) el('line', { x1: x, x2: x, y1: 0, y2: c.h, class: 'grid' }, g);
+          const t = el('text', { x, y: c.h + 19, 'text-anchor': 'middle' }, g, o.xf ? o.xf(v) : o.x.fmt ? o.x.fmt(v) : v), half = t.getComputedTextLength() / 2;
+          t.setAttribute('x', r1(Math.max(half - m.l, Math.min(W - m.l - half, x))));   /* 首尾刻度不出画布 */
+        }
+        if (o.x && o.base !== false) el('line', { x1: 0, x2: c.w, y1: c.h, y2: c.h, class: 'axis' }, g);
+        if (o.xl) el('text', { x: c.w, y: c.h + 38, 'text-anchor': 'end' }, g, o.xl);
+        if (o.yl) el('text', { x: -m.l, y: -m.t + 11 }, g, o.yl);
+      };
+      /* hover((mx, my) => ({x, y?, html}) | null)：悬停、触摸或左右方向键都能读数 */
+      c.hover = fn => {
+        const cross = el('line', { y1: 0, y2: c.h, class: 'cross', visibility: 'hidden' }, g);
+        let kx = c.w / 2;
+        const show = (mx, my) => {
+          const hit = mx < -8 || mx > c.w + 8 ? null : fn(mx, my);
+          if (!hit) return hide();
+          cross.setAttribute('visibility', hit.cross === false ? 'hidden' : 'visible'); cross.setAttribute('x1', hit.x); cross.setAttribute('x2', hit.x);
+          tip.innerHTML = hit.html; tip.hidden = false;
+          const k = svg.getBoundingClientRect().width / W, px = (hit.x + m.l) * k, py = ((hit.y ?? my) + m.t) * k;
+          tip.style.left = Math.max(0, Math.min(host.clientWidth - tip.offsetWidth, px + 12 + tip.offsetWidth > host.clientWidth ? px - 12 - tip.offsetWidth : px + 12)) + 'px';
+          tip.style.top = Math.max(0, py - tip.offsetHeight - 10) + 'px';
+        };
+        const hide = () => { tip.hidden = true; cross.setAttribute('visibility', 'hidden'); };
+        svg.onpointermove = e => { const b = svg.getBoundingClientRect(), k = W / b.width; show((e.clientX - b.left) * k - m.l, (e.clientY - b.top) * k - m.t); };
+        svg.onpointerleave = svg.onblur = hide; svg.setAttribute('tabindex', 0);
+        svg.onkeydown = e => { const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (d) { e.preventDefault(); kx = Math.max(0, Math.min(c.w, kx + d * c.w / 40)); show(kx, c.h / 2); } };
+      };
+      opt.draw(c);
+    };
+    render();
+    const again = () => { if (host.clientWidth !== last) render(); };
+    new ResizeObserver(again).observe(host); onPrint(again);
+    return { render };
+  };
+
+  /* 打印：beforeprint 时还是屏幕布局，媒体查询切到 print 时才是纸张布局，图要在这时重画 */
+  const onPrint = f => matchMedia('print').addEventListener('change', f);
+
+  /* wires(容器, [[起点id, 终点id, {label, out, in, outAt, inAt, bend, cls}], ...])
+     out / in 是边：l r t b；outAt / inAt 是在这条边上的位置 0–1；bend 是折点位置 0–1；cls: hot dash off。
+     容器用 .diagram，节点用自己的 grid 排；窄屏换排法后连线会自动重算。 */
+  const wires = (host, list) => {
+    host = $(host);
+    const svg = el('svg', { class: 'wires', 'aria-hidden': 'true' }); host.prepend(svg);
+    const D = { l: [-1, 0], r: [1, 0], t: [0, -1], b: [0, 1] };
+    const draw = () => {
+      svg.replaceChildren(); const side = [];
+      const H = host.getBoundingClientRect();
+      const box = id => { const n = document.getElementById(id); if (!n || !n.offsetParent) return null; n.dataset.wired = ''; const b = n.getBoundingClientRect(); return { l: b.left - H.left, r: b.right - H.left, t: b.top - H.top, b: b.bottom - H.top, w: b.width, h: b.height }; };
+      for (const [from, to, o0 = {}] of list) {
+        const a = box(from), b = box(to); if (!a || !b) continue;
+        const o = { ...o0, ...(host.clientWidth < 620 ? o0.narrow : null) }; if (o.hide) continue;
+        let so = o.out, si = o.in;
+        if (!so || !si) {
+          const auto = b.l >= a.r - 2 ? 'rl' : b.r <= a.l + 2 ? 'lr' : b.t >= a.b - 2 ? 'bt' : 'tb';
+          so ||= auto[0]; si ||= auto[1];
+        }
+        const port = (q, s, at = .5) => s === 'l' ? [q.l, q.t + q.h * at] : s === 'r' ? [q.r, q.t + q.h * at] : s === 't' ? [q.l + q.w * at, q.t] : [q.l + q.w * at, q.b];
+        let p = port(a, so, o.outAt), q = port(b, si, o.inAt);
+        const hor = 'lr'.includes(so), hor2 = 'lr'.includes(si);
+        /* 两个节点在垂直方向有重叠时，优先走一条直线 */
+        if (hor === hor2 && so !== si && o.outAt == null && o.inAt == null) {
+          const [lo, hi, i] = hor ? [Math.max(a.t, b.t), Math.min(a.b, b.b), 1] : [Math.max(a.l, b.l), Math.min(a.r, b.r), 0];
+          if (hi - lo > 14) p[i] = q[i] = (lo + hi) / 2;
+        }
+        const end = [q[0] + D[si][0] * 7, q[1] + D[si][1] * 7];
+        let pts;
+        if (hor && hor2) { const x = so === si ? (so === 'r' ? Math.max(a.r, b.r) + 22 : Math.min(a.l, b.l) - 22) : p[0] + (end[0] - p[0]) * (o.bend ?? .5); pts = [p, [x, p[1]], [x, q[1]], end]; }
+        else if (!hor && !hor2) { const y = so === si ? (so === 'b' ? Math.max(a.b, b.b) + 22 : Math.min(a.t, b.t) - 22) : p[1] + (end[1] - p[1]) * (o.bend ?? .5); pts = [p, [p[0], y], [q[0], y], end]; }
+        else pts = hor ? [p, [q[0], p[1]], end] : [p, [p[0], q[1]], end];
+        pts = pts.filter((v, i) => !i || Math.hypot(v[0] - pts[i - 1][0], v[1] - pts[i - 1][1]) > .5);
+        pts = pts.filter((v, i) => !i || i === pts.length - 1 || Math.abs((v[0] - pts[i - 1][0]) * (pts[i + 1][1] - v[1]) - (v[1] - pts[i - 1][1]) * (pts[i + 1][0] - v[0])) > .5);   /* 去掉共线的点 */
+        let d = `M${r1(p[0])} ${r1(p[1])}`;
+        for (let i = 1; i < pts.length; i++) {
+          const c = pts[i], n = pts[i + 1], z = pts[i - 1];
+          if (!n) { d += `L${r1(c[0])} ${r1(c[1])}`; break; }
+          const l1 = Math.hypot(c[0] - z[0], c[1] - z[1]), l2 = Math.hypot(n[0] - c[0], n[1] - c[1]), R = Math.min(7, l1 / 2, l2 / 2);
+          d += `L${r1(c[0] + (z[0] - c[0]) / l1 * R)} ${r1(c[1] + (z[1] - c[1]) / l1 * R)}Q${r1(c[0])} ${r1(c[1])} ${r1(c[0] + (n[0] - c[0]) / l2 * R)} ${r1(c[1] + (n[1] - c[1]) / l2 * R)}`;
+        }
+        const g = el('g', { class: o.cls || '', 'data-from': from, 'data-to': to }, svg);
+        el('path', { d }, g);
+        const [ux, uy] = D[si];
+        el('path', { class: 'head', d: `M${r1(q[0])} ${r1(q[1])}L${r1(q[0] + ux * 9 - uy * 4.5)} ${r1(q[1] + uy * 9 + ux * 4.5)}L${r1(q[0] + ux * 9 + uy * 4.5)} ${r1(q[1] + uy * 9 - ux * 4.5)}Z` }, g);
+        if (o.label) {   /* 标签放在最长的一段上 */
+          let best = 0, bi = 1;
+          for (let i = 1; i < pts.length; i++) { const L = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]); if (L > best) best = L, bi = i; }
+          const u = pts[bi - 1], v = pts[bi], flat = Math.abs(u[1] - v[1]) < 1;
+          const x = (u[0] + v[0]) / 2, t = el('text', { x: r1(x + (flat ? 0 : 8)), y: r1((u[1] + v[1]) / 2 + (flat ? -7 : 4)), 'text-anchor': flat ? 'middle' : 'start' }, g, o.label);
+          const put = left => { t.setAttribute('x', r1(x + (left ? -8 : 8))); t.setAttribute('text-anchor', left ? 'end' : 'start'); };
+          if (!flat) { const len = t.getComputedTextLength(), left = x + 8 + len > host.clientWidth; put(left); if (!left && x - 8 - len >= -4) side.push([t, g, put]); }
+        }
+      }
+      /* 竖线的标签默认在右边；压到别的线就换到左边，左边也压才留在右边 */
+      const lines = [...svg.querySelectorAll('path:not(.head)')].map(p => [p.parentNode, Array.from({ length: Math.ceil(p.getTotalLength() / 5) + 1 }, (_, i) => p.getPointAtLength(i * 5))]);
+      const hit = (t, g) => { const b = t.getBBox(); return lines.some(([o, P]) => o !== g && P.some(q => q.x > b.x - 2 && q.x < b.x + b.width + 2 && q.y > b.y && q.y < b.y + b.height)); };
+      for (const [t, g, put] of side) if (hit(t, g)) { put(true); if (hit(t, g)) put(false); }
+    };
+    draw();
+    new ResizeObserver(draw).observe(host);
+    onPrint(draw); document.fonts?.ready.then(draw);
+    return { draw, svg };
+  };
+
+  const fmt = {
+    int: v => Math.round(v).toLocaleString('en-US'),
+    pct: (v, d = 1) => (v * 100).toFixed(d) + '%',
+    fixed: (v, d = 2) => v.toFixed(d),
+    wan: v => v >= 1e4 ? +(v / 1e4).toFixed(1) + ' 万' : Math.round(v).toLocaleString('en-US')
+  };
+
+  /* 写法：<label>阈值 <input type="range" name="t" …> <output name="t"></output></label>（input 必须在 output 前面，否则 label 会关联到 output）
+     bind(表单, 更新函数)：读所有带 name 的控件 → state，写回 <output name="同名">，再调更新函数。
+     input 上的 data-fmt 写成 "pct:0" "int" "fixed:2"；<button type="reset"> 直接可用。 */
+  const bind = (form, fn) => {
+    form = $(form);
+    const run = () => {
+      const s = {};
+      for (const i of form.querySelectorAll('input[name],select[name]')) {
+        if (i.type === 'radio') { if (i.checked) s[i.name] = i.value; continue; }
+        s[i.name] = i.type === 'checkbox' ? i.checked : i.type === 'range' || i.type === 'number' ? +i.value : i.value;
+        const out = form.querySelector(`output[name="${i.name}"]`), [f, d] = (i.dataset.fmt || '').split(':');
+        if (out) { out.value = fmt[f] ? fmt[f](s[i.name], d && +d) : s[i.name] + (i.dataset.unit || ''); if (i.type === 'range') i.setAttribute('aria-valuetext', out.value); }
+      }
+      fn(s);
+    };
+    form.addEventListener('input', run); form.addEventListener('reset', () => setTimeout(run)); form.addEventListener('submit', e => e.preventDefault());
+    run();
+    return { run };
+  };
+
+  /* steps(容器, 总步数, i => 更新, 起始步)：上一步 / 下一步，到头后变成「从头看」。
+     默认停在最后一步，这样扫读和打印看到的都是完整结果 */
+  const steps = (host, n, fn, start = n - 1) => {
+    host = $(host); host.classList.add('stepper'); host.innerHTML = '<button type="button">上一步</button><button type="button">下一步</button><span aria-live="polite"></span>';
+    const [p, q] = host.querySelectorAll('button'), s = host.querySelector('span'); let i = 0;
+    const go = k => { i = (k + n) % n; p.disabled = i === 0; q.textContent = i === n - 1 ? '从头看' : '下一步'; s.textContent = `${i + 1} / ${n}`; fn(i); };
+    p.onclick = () => go(i - 1); q.onclick = () => go(i + 1); go(start);
+    return { go };
+  };
+
+  /* 固定种子的随机数，模拟结果可以重现 */
+  const rng = (seed = 1) => () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+
+  addEventListener('beforeprint', () => document.querySelectorAll('details:not([open])').forEach(d => { d.open = true; d.dataset.printed = ''; }));
+  addEventListener('afterprint', () => document.querySelectorAll('details[data-printed]').forEach(d => { d.open = false; delete d.dataset.printed; }));
+  return { $, el, linear, log, time, band, line, area, chart, wires, bind, steps, fmt, rng };
+})();
+</script>
+<script>
+const $ = G.$, all = [...document.querySelectorAll('#arch .node')];
+const W = [
+  ['pay', 'api', { cls: 'hot', label: '评分请求', narrow: { label: '' } }],
+  ['api', 'store', { cls: 'hot', out: 'r', outAt: .72, in: 't', narrow: { out: 'b', outAt: .3, in: 't', inAt: .7 } }],
+  ['api', 'model', { cls: 'hot', outAt: .3, inAt: .3, out: 'r', in: 'l', label: '42 个特征 → 分数', narrow: { label: '', out: 'b', in: 't', outAt: .7, inAt: .7 } }],
+  ['pay', 'bus', { label: '支付事件', narrow: { hide: true } }],
+  ['api', 'bus', { cls: 'dash', out: 'b', outAt: .2, in: 't', inAt: .82, label: '评分日志', narrow: { hide: true } }],
+  ['bus', 'flink', { narrow: { out: 't', in: 'b', label: '' } }],
+  ['flink', 'store', { label: '窗口特征', narrow: { out: 't', in: 'b', label: '' } }],
+  ['bus', 'mon', { out: 'b', in: 't', narrow: { out: 'b', in: 't' } }],
+  ['bus', 'lake', { out: 'b', outAt: .78, in: 't', inAt: .3, narrow: { out: 'b', outAt: .85, in: 't', inAt: .3 } }],
+  ['lake', 'train', { label: '带特征值的训练样本', narrow: { label: '', out: 't', in: 'b' } }],
+  ['train', 'reg', { out: 't', in: 'b' }],
+  ['reg', 'model', { out: 't', in: 'b', label: '按比例灰度' }],
+];
+const wires = G.wires('#arch', W);
+const F = {
+  ok: { say: ['请求看到什么', 'P99 74 ms，全部特征为真实值。'], more: [['后台在做什么', '事件约 2 秒后变成新的窗口特征，供下一笔支付使用。'], ['依赖关系', '同步路径只有 4 个组件。其余 6 个全停，支付照常进行，只是特征和模型不再更新。']] },
+  redis: { hit: ['store'], soft: ['api'], say: ['请求看到什么', '读特征到 25 ms 即放弃，缺的用默认值。延迟不变，分数变粗。'], more: [['影响停在哪里', '停在评分 API，支付服务只会看到 degraded 标记。'], ['怎么恢复', '降级超过 10% 自动切到规则分，恢复后自动切回。']] },
+  model: { hit: ['model'], soft: ['api'], say: ['请求看到什么', '等到 40 ms 后改用规则分。误拦会增加，但支付不中断。'], more: [['影响停在哪里', '停在评分 API。连续失败 20 次后熔断，不再等待 40 ms。'], ['怎么恢复', '每 5 秒放一个探测请求，成功后逐步恢复流量。']] },
+  lag: { hit: ['bus'], soft: ['flink', 'store'], say: ['请求看到什么', '延迟正常，也没有报错。但短窗口特征停在几分钟前，盗刷会漏过去。'], more: [['为什么危险', '这是最隐蔽的故障：所有请求都成功，只有新鲜度监控能发现。'], ['怎么恢复', '特征带时间戳，超过 60 秒按缺失处理，而不是当成真值使用。']] },
+  bad: { hit: ['reg'], soft: ['model'], say: ['请求看到什么', '5% 的灰度流量拿到偏高的分数，其余不受影响。'], more: [['影响停在哪里', '停在灰度比例。分数分布 PSI 超过 0.2 时自动回滚，约 1 小时内发现。'], ['为什么不能更快', '每小时灰度样本太少，再早判断会频繁误报。']] },
+};
+const showFault = k => {
+  const f = F[k], on = new Set([...(f.hit || []), ...(f.soft || [])]);
+  for (const n of all) { n.classList.toggle('hit', !!f.hit?.includes(n.id)); n.classList.toggle('soft', !!f.soft?.includes(n.id)); n.classList.toggle('dim', k !== 'ok' && !on.has(n.id) && !n.classList.contains('sync')); }
+  $('#fault').innerHTML = [f.say, ...f.more].map(([t, d]) => `<div><dt>${t}</dt><dd>${d}</dd></div>`).join('');
+};
+$('#seg').addEventListener('change', e => showFault(e.target.value)); showFault('ok');
+
+/* 时间线 */
+const T = [['网络，进入', 0, 8], ['鉴权和路由', 8, 13], ['读用户特征', 13, 27], ['读设备特征', 13, 24], ['读商户特征', 13, 33], ['拼装特征', 33, 36], ['模型推理', 36, 62], ['套阈值', 62, 64], ['网络，返回', 64, 74], ['写评分日志', 64, 79, 1]];
+G.chart('#fall', { label: '一次 74 毫秒请求的时间线：读特征 20 毫秒，模型推理 26 毫秒，网络 18 毫秒', height: 340, margin: w => ({ t: 26, r: 18, b: 34, l: w < 520 ? 88 : 104 }), draw(c) {
+  const x = G.linear([0, 100], [0, c.w]), y = G.band(T.map(t => t[0]), [0, c.h], .4);
+  c.axes({ x, xt: [0, 25, 50, 75, 100], grid: 'x' });
+  c.add('rect', { x: x(74), y: 0, width: x(100) - x(74), height: c.h, style: 'fill:var(--good-wash)' });
+  c.text((x(74) + x(100)) / 2, 15, c.narrow ? '余量 26' : '余量 26 ms', { 'text-anchor': 'middle', style: '--chart-bg:var(--good-wash)' });
+  c.add('line', { x1: x(100), x2: x(100), y1: -6, y2: c.h, style: 'stroke:var(--ink)' }); c.text(x(100), -12, '上限 100', { 'text-anchor': 'end', class: 'strong' });
+  for (const [n, a, b, off] of T) {
+    c.text(-10, y.mid(n) + 4, n, { 'text-anchor': 'end' });
+    c.add('rect', { x: x(a), y: y(n), width: x(b) - x(a), height: y.bw, rx: 2, style: `fill:${off ? 'var(--context)' : n === '读商户特征' || n === '模型推理' ? 'var(--accent)' : 'var(--accent-soft)'}` });
+    c.text(off ? x(a) - 6 : x(b) + 6, y.mid(n) + 4, off ? '异步' : b - a, { 'text-anchor': off ? 'end' : 'start', class: b === 74 ? 'strong on' : 'strong' });
+  }
+} });
+
+/* M/M/c：返回响应时间（排队 + 服务）的 P99，单位毫秒 */
+function p99(q, ms, n) {
+  const c = n * 4, a = q * ms / 1000; if (a >= c) return Infinity;
+  let t = 1, s = 1; for (let k = 1; k < c; k++) { t *= a / k; s += t; } t *= a / c; const top = t * c / (c - a), C = top / (s + top), d = c - 1 - a;
+  const tail = u => Math.exp(-u) * (1 + C * (Math.abs(d) < 1e-6 ? u : (1 - Math.exp(-u * d)) / d));
+  let lo = 0, hi = 1e4; for (let i = 0; i < 60; i++) { const m = (lo + hi) / 2; tail(m) > .01 ? lo = m : hi = m; } return lo * ms;
+}
+let Q = { q: 3000, ms: 5, n: 5 };
+const queue = G.chart('#queue', { label: '推理 P99 随流量上升的曲线，接近容量上限时急剧上升', height: w => w < 520 ? 270 : 310, margin: { t: 22, r: 22, b: 46, l: 40 }, draw(c) {
+  const cap = Q.n * 4000 / Q.ms, X = Math.max(Q.q * 1.15, cap * 1.08), x = G.linear([0, X], [0, c.w]), y = G.linear([0, 120], [c.h, 0]);
+  c.axes({ x, y, yt: [0, 40, 80, 120], xf: v => G.fmt.int(v), xl: '每秒请求数', xt: c.narrow ? 3 : 6 });
+  c.add('line', { x1: 0, x2: c.w, y1: y(40), y2: y(40), style: 'stroke:var(--bad);stroke-dasharray:5 4' }); c.text(4, y(40) - 8, '模型时限 40 ms');
+  const curve = n => { const P = [], m = n * 4000 / Q.ms; for (let i = 0; i <= 160; i++) { const q = m * (1 - (1 - i / 160) ** 2) * .9995; const v = p99(Math.max(1, q), Q.ms, n); P.push([x(q), y(Math.min(120, v))]); if (v > 120) break; } return P; };
+  if (Q.n > 1) c.add('path', { d: G.line(curve(Q.n - 1)), style: 'fill:none;stroke:var(--ink-3);stroke-width:1.75;stroke-dasharray:4 4' });
+  c.add('path', { d: G.line(curve(Q.n)), style: 'fill:none;stroke:var(--accent);stroke-width:2.5' });
+  const v = p99(Q.q, Q.ms, Q.n); c.add('line', { x1: x(Q.q), x2: x(Q.q), y1: 0, y2: c.h, style: 'stroke:var(--ink)' });
+  c.text(x(Q.q) - 7, 20, '峰值', { 'text-anchor': 'end', class: 'strong' });
+  if (v <= 120) c.add('circle', { cx: x(Q.q), cy: y(v), r: 6, style: 'fill:var(--accent);stroke:var(--paper);stroke-width:2' });
+  c.hover(mx => { const q = x.invert(mx); if (q < 1) return null; const f = v => v === Infinity ? '超出容量' : v.toFixed(0) + ' ms'; return { x: mx, html: `${G.fmt.int(q)} QPS<br>${Q.n} 副本：${f(p99(q, Q.ms, Q.n))}${Q.n > 1 ? `<br>${Q.n - 1} 副本：${f(p99(q, Q.ms, Q.n - 1))}` : ''}` }; });
+} });
+G.bind('#cap', s => {
+  Q = s; const u = s.q * s.ms / 1000 / (s.n * 4), v = p99(s.q, s.ms, s.n), w = s.n > 1 ? p99(s.q, s.ms, s.n - 1) : Infinity, f = v => v === Infinity ? '队列无限增长' : `P99 ${v.toFixed(0)} ms`;
+  $('#capsay').textContent = `${s.n} 个副本，利用率 ${G.fmt.pct(u, 0)}，${f(v)}。坏掉一个之后，${w === Infinity ? '剩下的扛不住峰值，请求会大量降级' : `${f(w)}，${w <= 40 ? '仍在时限内' : '超过时限，部分请求降级'}`}。`;
+  queue.render();
+});
+
+/* 目录跟随 */
+const links = [...document.querySelectorAll('.toc a')], secs = links.map(a => $(a.getAttribute('href')));
+const track = () => { const i = Math.max(0, secs.findLastIndex(s => s.getBoundingClientRect().top < innerHeight * .35)); links.forEach((a, j) => { a.classList.toggle('on', i === j); i === j ? a.setAttribute('aria-current', 'true') : a.removeAttribute('aria-current'); }); };
+addEventListener('scroll', track, { passive: true }); track();
+</script>
+</body>
+</html>
