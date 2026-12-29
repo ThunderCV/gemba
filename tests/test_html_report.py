@@ -129,6 +129,11 @@ class Check(unittest.TestCase):
         )
         self.assertEqual(r.returncode, 0, r.stdout)
 
+    def test_embedded_image_data_is_not_read_as_text(self):
+        img = '<img alt="图" src="data:image/png;base64,iVBORw0KGgoAxXxTODOFIXME/+aa==">'
+        self.assertNotIn("占位内容", self.check(img).stdout)
+        self.assertIn("占位内容", self.check(img + "<p>TODO</p>").stdout)
+
     def test_catches_unbuilt_page(self):
         self.assertIn("先跑 build", self.check(build=False).stdout)
 

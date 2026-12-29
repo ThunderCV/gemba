@@ -27,7 +27,8 @@ export function build(html, base = readFileSync(BASE, 'utf8')) {
 // ---------- 静态检查：不需要浏览器 ----------
 export function lint(html) {
   const out = [], add = (level, msg) => out.push({ level, where: '源码', msg });
-  const bare = html.replace(/<!--[\s\S]*?-->/g, ''), body = bare.replace(/<(style|script)\b[\s\S]*?<\/\1>/g, '');
+  const bare = html.replace(/<!--[\s\S]*?-->/g, '').replace(/data:[\w.+-]+\/[\w.+-]+;base64,[A-Za-z0-9+/=]+/g, 'data:'),   // 内嵌图片的编码里什么字母组合都有，不参与文字检查
+    body = bare.replace(/<(style|script)\b[\s\S]*?<\/\1>/g, '');
   for (const [tag, name] of PARTS) { const m = bare.match(block(tag, name)); if (m && !m[2].trim()) add('error', `data-gemba="${name}" 还是空的，先跑 build`); }
   if (!/<html[^>]*\blang=/.test(bare)) add('error', '<html> 没写 lang');
   if (!/<meta[^>]*name="viewport"/.test(bare)) add('error', '没有 viewport，手机上会缩成一团');
